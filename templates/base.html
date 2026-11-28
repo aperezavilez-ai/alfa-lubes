@@ -23,7 +23,7 @@
     <meta property="og:site_name" content="ALFA LUBES">
     <meta property="og:title" content="{% block og_title %}ALFA LUBES | Aceites y Lubricantes Automotrices{% endblock %}">
     <meta property="og:description" content="{% block og_desc %}Protección premium para tu motor con asesoría inteligente y catálogo de aceites 100% originales.{% endblock %}">
-    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/alfa-lubes-logo.jpg') }}">
+    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/og-logo.jpg') }}">
     <meta property="og:url" content="{{ site_url }}{{ request.path }}">
     <meta property="og:locale" content="es_MX">
 
@@ -31,7 +31,7 @@
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="ALFA LUBES | Aceites y Lubricantes">
     <meta name="twitter:description" content="Catálogo y asesoría técnica experta en aceites de motor para tu vehículo.">
-    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/alfa-lubes-logo.jpg') }}">
+    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/og-logo.jpg') }}">
 
     <!-- Schema.org JSON-LD para Google Search & SEO -->
     <script type="application/ld+json">
@@ -40,7 +40,7 @@
       "@type": "AutoPartsStore",
       "name": "{{ brand_name }}",
       "url": "{{ site_url }}",
-      "logo": "{{ site_url }}{{ url_for('static', filename='images/alfa-lubes-logo.jpg') }}",
+      "logo": "{{ site_url }}{{ url_for('static', filename='images/logo-vertical.jpg') }}",
       "description": "Distribución y venta de aceites y lubricantes automotrices con asesoría técnica especializada.",
       "email": "{{ contact_email }}",
       "telephone": "{{ whatsapp_number }}",
@@ -117,7 +117,7 @@
         <nav class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div class="flex justify-between min-h-[76px] items-center gap-4">
                 <a href="{{ url_for('home') }}" aria-label="ALFA LUBES, inicio" class="shrink-0">
-                    <img src="{{ url_for('static', filename='images/alfa-lubes-logo.jpg') }}" alt="ALFA LUBES" class="w-[190px] sm:w-[235px] h-auto">
+                    <img src="{{ url_for('static', filename='images/logo-horizontal.jpg') }}" alt="ALFA LUBES" class="h-12 sm:h-14 w-auto rounded-md">
                 </a>
                 <div class="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-800">
                     <a href="{{ url_for('home') }}" class="hover:text-sky-700">Inicio</a>
@@ -186,7 +186,7 @@
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 mb-12">
                 <!-- Columna 1: Marca -->
                 <div>
-                    <img src="{{ url_for('static', filename='images/alfa-lubes-logo.jpg') }}" alt="ALFA LUBES" class="w-48 rounded bg-white p-2 mb-4">
+                    <img src="{{ url_for('static', filename='images/logo-claro.jpg') }}" alt="ALFA LUBES" class="w-44 rounded bg-white p-2 mb-4">
                     <p class="text-sm text-slate-400 leading-relaxed mb-4">
                         Especialistas en lubricación automotriz e industrial en México. Aceites 100% garantizados para la máxima protección y vida útil de tu motor.
                     </p>
