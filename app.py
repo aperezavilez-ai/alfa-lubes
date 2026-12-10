@@ -6,17 +6,18 @@ import json
 import os
 import secrets
 import sqlite3
-import hashlib
 from pathlib import Path
 from functools import wraps
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from urllib import request as urlrequest
+from urllib.parse import urlparse
 from urllib.error import HTTPError, URLError
 
 import re
 import time
+import bcrypt
 from werkzeug.utils import secure_filename
 from flask import Flask, Response, abort, flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 
@@ -493,6 +494,18 @@ def seed_products_to_supabase_if_empty() -> None:
         })
 
 
+def _image_magic_matches(ext: str, data: bytes) -> bool:
+    """Firma real del archivo (magic bytes) contra la extension validada:
+    un .png cuyo contenido no es PNG se rechaza, diga lo que diga el cliente."""
+    if ext == ".png":
+        return data[:8] == b"\x89PNG\r\n\x1a\n"
+    if ext in (".jpg", ".jpeg"):
+        return data[:3] == b"\xff\xd8\xff"
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
 def _upload_product_photo(file_storage, base_name: str) -> str | None:
     """Sube la foto al bucket publico de Supabase Storage y devuelve su
     URL publica; None si no se pudo (el llamador NO guarda el producto
@@ -503,17 +516,25 @@ def _upload_product_photo(file_storage, base_name: str) -> str | None:
     ext = os.path.splitext(raw_filename)[1].lower()
     if ext not in (".png", ".jpg", ".jpeg", ".webp"):
         return None
+    derived_mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[ext]
+    data = file_storage.read()
+    if not _image_magic_matches(ext, data):
+        return None
+    declared = (file_storage.mimetype or "").split(";")[0].strip().lower()
+    if declared == "image/jpg":
+        declared = "image/jpeg"
+    if declared != derived_mime:
+        return None
     clean_name = re.sub(r"[^a-zA-Z0-9_-]", "_", (base_name or "producto").lower())[:20] or "producto"
     saved_name = f"prod_{clean_name}_{int(time.time())}{ext}"
     url = f"{SUPABASE_URL}/storage/v1/object/{PRODUCTS_BUCKET}/{saved_name}"
     headers = {
         "apikey": SUPABASE_SERVICE_KEY,
         "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-        "Content-Type": file_storage.mimetype or "application/octet-stream",
+        "Content-Type": derived_mime,
         "x-upsert": "true",
     }
     try:
-        data = file_storage.read()
         req = urlrequest.Request(url, data=data, headers=headers, method="POST")
         with urlrequest.urlopen(req, timeout=20) as resp:
             resp.read()
@@ -534,17 +555,14 @@ def product_image_url(image) -> str:
     return url_for("static", filename=f"images/{img}")
 
 
-def seed_official_admins_to_supabase() -> None:
-    """Siembra en Supabase SOLO los oficiales que falten; a los existentes
-    solo les actualiza nombre/rol/activo (nunca pisa su password_hash)."""
+def sync_admins_from_supabase() -> None:
+    """Espejo local DESDE el almacen durable: las cuentas solo nacen en
+    Supabase (tabla admins, con hash bcrypt); el codigo ya no trae ninguna
+    credencial ni crea usuarios por defecto."""
     if not supabase_admins_enabled():
         return
-    for email, (name, role, password) in MASTER_ADMINS.items():
-        existing = sb_get_admin(email)
-        if existing is None:
-            sb_insert_admin(email, hash_password(password), name, role)
-        else:
-            sb_update_admin(email, {"name": name, "role": role, "active": True})
+    for row in sb_list_admins() or []:
+        mirror_admin_to_local(row)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("ALFA_LUBES_SECRET_KEY") or secrets.token_hex(32)
@@ -554,7 +572,7 @@ if PREVIEW_MODE and not os.environ.get("ALFA_LUBES_SECRET_KEY"):
     # instancia y el usuario rebota a /admin/login aunque exista y su
     # contrasena sea correcta. Definir ALFA_LUBES_SECRET_KEY en Vercel.
     print("[ALFA LUBES] AVISO: falta ALFA_LUBES_SECRET_KEY en Vercel; las sesiones no sobreviviran entre instancias.", flush=True)
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True)
 app.jinja_env.globals["product_image_url"] = product_image_url
 
 
@@ -702,33 +720,9 @@ def init_db():
         # Cargar cuentas registradas desde admins_data.json asegurando persistencia total
         _load_admins_from_file(conn)
 
-        # Cuentas oficiales garantizadas (tanto dominio oficial como Gmail)
-        official_admins = [
-            ("alfonsoavilery@icloud.com", hashlib.sha256("Calurore1028@".encode("utf-8")).hexdigest(), "Alfonso Avilés", "super"),
-            ("alfonsoavilezy@icloud.com", hashlib.sha256("Calurore1028@".encode("utf-8")).hexdigest(), "Alfonso Avilés", "super"),
-            ("alfalubesx@gmail.com", hashlib.sha256("@lfa1ub3s".encode("utf-8")).hexdigest(), "Administración General ALFA LUBES", "admin"),
-            ("administracion@alfalubes.com", hashlib.sha256("@lfa1ub3s".encode("utf-8")).hexdigest(), "Administración General ALFA LUBES", "admin"),
-            ("admin@alfalubes.com", hashlib.sha256("@lfa1ub3s".encode("utf-8")).hexdigest(), "Administración General ALFA LUBES", "admin"),
-            ("ventas.alfalubes@gmail.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "Ventas y Contacto ALFA LUBES", "ventas"),
-            ("ventas@alfalubes.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "Ventas y Contacto ALFA LUBES", "ventas"),
-            ("contacto@alfalubes.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "Ventas y Contacto ALFA LUBES", "ventas"),
-            ("rruelas.alfalubes@gmail.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "R. Ruelas", "admin"),
-            ("rruelas@alfalubes.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "R. Ruelas", "admin"),
-            ("eabitia.alfalubes@gmail.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "E. Abitia", "admin"),
-            ("eabitia@alfalubes.com", hashlib.sha256("@lfalub3s".encode("utf-8")).hexdigest(), "E. Abitia", "admin"),
-        ]
-        for a_email, a_hash, a_name, a_role in official_admins:
-            existing = conn.execute("SELECT id FROM admins WHERE lower(email) = ?", (a_email.lower(),)).fetchone()
-            if not existing:
-                conn.execute(
-                    "INSERT INTO admins (email, password_hash, name, role, active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-                    (a_email, a_hash, a_name, a_role, datetime.now().isoformat(timespec="seconds")),
-                )
-            else:
-                conn.execute(
-                    "UPDATE admins SET name = ?, role = ?, active = 1 WHERE lower(email) = ?",
-                    (a_name, a_role, a_email.lower()),
-                )
+        # Las cuentas de administrador NO nacen en el codigo: viven solo en
+        # el almacen durable (Supabase, hash bcrypt) y se espejan al local al
+        # arrancar y al entrar. Ninguna credencial vive en este archivo.
 
         # Registrar prospectos/leads iniciales de ejemplo si la tabla está vacía
         if conn.execute("SELECT COUNT(*) FROM pallet_leads").fetchone()[0] == 0:
@@ -794,11 +788,18 @@ def format_mxn(amount):
 
 
 def hash_password(password: str) -> str:
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+    """bcrypt con sal por contrasena (costo 12). Nada de SHA-256 pelado."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return hash_password(password) == password_hash
+    """Solo acepta hashes bcrypt ($2...); cualquier formato viejo queda fuera."""
+    if not password_hash or not password_hash.startswith("$2"):
+        return False
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    except Exception:
+        return False
 
 
 def login_required(f):
@@ -856,23 +857,22 @@ def admin_panel():
     return render_template("admin_panel.html", stats=stats)
 
 
-# Administradores oficiales con credenciales garantizadas (fallback maestro)
-MASTER_ADMINS = {
-    # Administrador Total
-    "alfonsoavilery@icloud.com": ("Alfonso Avilés", "super", "Calurore1028@"),
-    "alfonsoavilezy@icloud.com": ("Alfonso Avilés", "super", "Calurore1028@"),
-    # Cuentas Reales Gmail y Dominio alfalubes.com
-    "alfalubesx@gmail.com": ("Administración General ALFA LUBES", "admin", "@lfa1ub3s"),
-    "administracion@alfalubes.com": ("Administración General ALFA LUBES", "admin", "@lfa1ub3s"),
-    "admin@alfalubes.com": ("Administración General ALFA LUBES", "admin", "@lfa1ub3s"),
-    "ventas.alfalubes@gmail.com": ("Ventas y Contacto ALFA LUBES", "ventas", "@lfalub3s"),
-    "ventas@alfalubes.com": ("Ventas y Contacto ALFA LUBES", "ventas", "@lfalub3s"),
-    "contacto@alfalubes.com": ("Ventas y Contacto ALFA LUBES", "ventas", "@lfalub3s"),
-    "rruelas.alfalubes@gmail.com": ("R. Ruelas", "admin", "@lfalub3s"),
-    "rruelas@alfalubes.com": ("R. Ruelas", "admin", "@lfalub3s"),
-    "eabitia.alfalubes@gmail.com": ("E. Abitia", "admin", "@lfalub3s"),
-    "eabitia@alfalubes.com": ("E. Abitia", "admin", "@lfalub3s"),
-}
+def _safe_next_url(raw) -> str:
+    """Destino tras el login: SOLO rutas del mismo origen. Un next externo
+    (phishing con el login real de anzuelo) cae al panel por defecto."""
+    default = url_for("admin_panel")
+    if not raw:
+        return default
+    parsed = urlparse(raw)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        if parsed.netloc == urlparse(request.host_url).netloc:
+            return parsed.path or default
+        return default
+    if parsed.scheme or parsed.netloc:
+        return default
+    if raw.startswith("/") and not raw.startswith("//"):
+        return raw
+    return default
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
@@ -882,7 +882,7 @@ def admin_login():
     if request.method == "POST":
         raw_input = request.form.get("email", "").strip()
         password = request.form.get("password", "").strip()
-        next_url = request.form.get("next") or request.args.get("next") or url_for("admin_panel")
+        next_url = _safe_next_url(request.form.get("next") or request.args.get("next"))
         if not raw_input or not password:
             flash("Ingresa correo y contraseña.", "error")
             return redirect(url_for("admin_login", next=next_url))
@@ -923,8 +923,7 @@ def admin_login():
         # 1. Comprobación en el almacén DURABLE (Supabase) y espejo local.
         # Antes solo se miraba el SQLite de /tmp: en Vercel ese archivo nace
         # vacio en cada instancia, asi que un usuario registrado en otra
-        # instancia "no existia" al intentar entrar. El admin oficial no
-        # fallaba porque se recrea desde el codigo (MASTER_ADMINS) siempre.
+        # instancia "no existia" al intentar entrar.
         admin = None
         if supabase_admins_enabled():
             for em in equivalent_emails:
@@ -1015,15 +1014,10 @@ def admin_forgot_password():
             flash("Por favor ingresa tu correo institucional.", "error")
             return render_template("admin_forgot_password.html")
 
-        with get_db() as conn:
-            user = conn.execute("SELECT name, email FROM admins WHERE lower(email) = ?", (email,)).fetchone()
-
-        if user or email in MASTER_ADMINS:
-            flash(f"Solicitud recibida para '{email}'. Por política de seguridad, se notificó al Administrador Total (Alfonso Avilés). También puedes comunicarte por WhatsApp al {WHATSAPP_NUMBER} para asistencia inmediata.", "success")
-            return redirect(url_for("admin_login"))
-        else:
-            flash(f"El correo '{email}' no se encuentra registrado en el sistema administrativo.", "error")
-            return render_template("admin_forgot_password.html")
+        # Mensaje UNIFORME, exista o no la cuenta: si el texto difiriera,
+        # cualquiera podria enumerar que correos son administradores.
+        flash(f"Si el correo '{email}' está registrado, se notificó al Administrador Total (Alfonso Avilés) para restablecer tu acceso. También puedes comunicarte por WhatsApp al {WHATSAPP_NUMBER} para asistencia inmediata.", "success")
+        return redirect(url_for("admin_login"))
 
     return render_template("admin_forgot_password.html")
 
@@ -1031,7 +1025,7 @@ def admin_forgot_password():
 @app.route("/admin/users", methods=["GET", "POST"])
 @admin_required
 def admin_users():
-    is_master = session.get("admin_email", "").lower() in ("alfonsoavilery@icloud.com", "alfonsoavilezy@icloud.com")
+    is_master = session.get("admin_role") == "super"
 
     if request.method == "POST":
         name = request.form.get("name", "").strip()
@@ -1084,9 +1078,9 @@ def admin_users():
 
 
 @app.post("/admin/users/<int:user_id>/delete")
-@admin_required
+@super_admin_required
 def admin_delete_user(user_id: int):
-    is_master = session.get("admin_email", "").lower() in ("alfonsoavilery@icloud.com", "alfonsoavilezy@icloud.com")
+    is_master = session.get("admin_role") == "super"
     with get_db() as conn:
         target = conn.execute("SELECT id, email, name FROM admins WHERE id = ?", (user_id,)).fetchone()
         if not target:
@@ -1114,7 +1108,7 @@ def admin_delete_user(user_id: int):
 @app.post("/admin/users/<int:user_id>/password")
 @admin_required
 def admin_update_user_password(user_id: int):
-    is_master = session.get("admin_email", "").lower() in ("alfonsoavilery@icloud.com", "alfonsoavilezy@icloud.com")
+    is_master = session.get("admin_role") == "super"
     new_password = request.form.get("new_password", "").strip()
     if not new_password or len(new_password) < 6:
         flash("La nueva contraseña debe tener al menos 6 caracteres.", "error")
@@ -2275,8 +2269,8 @@ def not_found(_error):
 
 # Inicializa esquema y datos base en la base configurada (DB_PATH).
 init_db()
-# Siembra los oficiales en el almacen durable (sin pisar contrasenas ya cambiadas).
-seed_official_admins_to_supabase()
+# Espeja los usuarios desde el almacen durable (Supabase); el codigo no siembra cuentas.
+sync_admins_from_supabase()
 # Productos durables: migra el catalogo local si Supabase esta vacio y
 # deja el espejo local igual a la fuente durable.
 seed_products_to_supabase_if_empty()
