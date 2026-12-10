@@ -1069,9 +1069,10 @@ def admin_users():
 
     with get_db() as conn:
         # NINGÚN usuario puede ver la cuenta de Alfonso Avilés dentro del panel;
-        # el directorio muestra ÚNICAMENTE a los 4 usuarios del equipo (Ruelas, Abitia, Administración, Ventas).
+        # el directorio muestra solo las cuentas ACTIVAS del equipo: las
+        # desactivadas no aparecen (siguen existiendo; se reactivan por SQL).
         users = conn.execute(
-            "SELECT id, name, email, role, active, created_at FROM admins WHERE lower(email) NOT IN ('alfonsoavilery@icloud.com', 'alfonsoavilezy@icloud.com') ORDER BY id ASC"
+            "SELECT id, name, email, role, active, created_at FROM admins WHERE lower(email) NOT IN ('alfonsoavilery@icloud.com', 'alfonsoavilezy@icloud.com') AND active = 1 ORDER BY id ASC"
         ).fetchall()
 
     return render_template("admin_users.html", users=users, is_master=is_master)
